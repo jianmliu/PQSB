@@ -175,9 +175,9 @@ The SegWit device now runs as SeedSigner code: a SeedSigner clone beside the PQS
 
 ![The PQSB views on SeedSigner](img/seedsigner_pqsb_screens.png)
 
-**Tests.** SeedSigner's suite runs 446 tests, all passing: the 411 it had and 35 new ones. The new tests check the
-script, address, separators, digest and signature against `qsb2`; refusals of bad requests; and the flows, including
-going back from the warning, which releases nothing.
+**Tests.** SeedSigner's suite runs 453 tests, all passing: the 411 it had and 42 new ones. The new tests check the
+derivation against the six version 3 spec vectors; the script, address, separators, digest and signature against
+`qsb2`; refusals of bad requests; and the flows, including going back from the warning, which releases nothing.
 
 **End to end.** `seedsigner_host.py` is the host. Every message crosses SeedSigner's own QR encoder and `DecodeQR`;
 only the camera, screen and buttons are left out. Run it from `implementation-app`:
@@ -193,7 +193,7 @@ BITCOIN_BIN=/opt/homebrew/bin DYLD_LIBRARY_PATH=/opt/homebrew/lib PYTHONPATH=../
 | A. Host signs the last check itself | consensus: no | same | same |
 | B. Host searches a redirect and sends its sign-request | the device shows the attacker's address; the user refuses | same | same |
 | C. The device's signature on the redirect | consensus: no | same | same |
-| Run time | seconds | 2 s | 21 s (a lucky search: 0.93 billion tries) |
+| Run time (derivation version 3) | seconds | 1 s (65,536 tries) | 41 s (0.81 billion tries) |
 
 QR frames at SeedSigner's default medium density:
 
