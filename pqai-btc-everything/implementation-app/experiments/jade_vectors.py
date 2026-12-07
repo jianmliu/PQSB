@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Fixed test vectors for the Jade firmware port of the PQSB (SegWit variant) device-side signer.
+"""Fixed test vectors for the Jade firmware port of the PQSB (SegWit variant) device-side signer, derivation version 3.
 
-Writes <jade>/test_data/pqsb_vectors.json, <jade>/test_data/pqsb_addresses.json and <jade>/main/pqsb_vectors.inc
-from the SeedSigner Python implementation
-(seedsigner/src/seedsigner/pqsb/{device,script}.py), after checking every vector against qsb2 (this repository): the
-lock script must be rebuilt byte for byte by qsb2.p2wsh_pins.PinLock, and the BIP 143 digest by qsb2.tx.Tx.
+Writes <jade>/test_data/pqsb_vectors.json, <jade>/test_data/pqsb_addresses.json and <jade>/main/pqsb_vectors.inc.
+The seeds of each lock (root32, lock32, scalar_seed, key_seed) come from this file's own implementation of derivation
+version 3 (specified in the Jade checkout's docs/pqsb.md, section "Derivation (version 3)"; hashlib and hmac only),
+checked first against that section's six check values. The SeedSigner Python implementation
+(seedsigner/src/seedsigner/pqsb/{device,script}.py) must be at version 3: for every vector its lock_roots and
+lock_seeds must give the same four values as this file. The scalars, key, script, address and digest come from its
+functions, which are checked to read the version-3 stream labels at call time. Every vector is then checked
+against qsb2 (this repository): the lock script must be rebuilt byte for byte by qsb2.p2wsh_pins.PinLock, and the
+BIP 143 digest by qsb2.tx.Tx. The output line names the SeedSigner commit, whether its tree is dirty, and the SHA256
+of each file loaded from it (each is read once, and the bytes hashed are the bytes run).
 
 Deterministic: no randomness, fixed inputs, so re-running gives identical files.
 
@@ -15,10 +21,13 @@ package shim, so none of seedsigner's hardware imports run. Override the seedsig
 """
 import argparse
 import hashlib
+import hmac
 import importlib.util
 import json
 import os
+import subprocess
 import sys
+import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)                                                   # implementation-app (has qsb2/)
@@ -30,23 +39,43 @@ sys.path.insert(0, APP)
 from qsb2 import p2wsh_pins, tx as qtx                                        # noqa: E402
 
 
+LOADED = {}                                                                   # file name -> SHA256 of the bytes run
+
+
+def _exec_file(name, path, **spec_kw):
+    """Module `name` from the file at path, read once: the bytes hashed into LOADED are the bytes executed."""
+    with open(path, "rb") as f:
+        src = f.read()
+    LOADED[os.path.basename(path)] = hashlib.sha256(src).hexdigest()
+    spec = importlib.util.spec_from_file_location(name, path, **spec_kw)
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[name] = m
+    exec(compile(src, path, "exec"), m.__dict__)
+    return m
+
+
 def load_pqsb():
     """seedsigner.pqsb.{script,device} by file path, as a package named _pqsb_ref (no seedsigner/__init__ imports)."""
     d = os.path.join(SEEDSIGNER_SRC, "seedsigner", "pqsb")
-    spec = importlib.util.spec_from_file_location("_pqsb_ref", os.path.join(d, "__init__.py"),
-                                                  submodule_search_locations=[d])
-    pkg = importlib.util.module_from_spec(spec)
-    sys.modules["_pqsb_ref"] = pkg
-    spec.loader.exec_module(pkg)
+    pkg = _exec_file("_pqsb_ref", os.path.join(d, "__init__.py"), submodule_search_locations=[d])
     out = []
     for name in ("script", "device"):                                          # script first: device imports it
-        sub = importlib.util.spec_from_file_location(f"_pqsb_ref.{name}", os.path.join(d, name + ".py"))
-        m = importlib.util.module_from_spec(sub)
-        sys.modules[f"_pqsb_ref.{name}"] = m
-        sub.loader.exec_module(m)
+        m = _exec_file(f"_pqsb_ref.{name}", os.path.join(d, name + ".py"))
         setattr(pkg, name, m)
         out.append(m)
     return out
+
+
+def seedsigner_checkout():
+    """'<HEAD> (clean)' or '<HEAD> (DIRTY)' of the SeedSigner checkout the modules were loaded from."""
+    def git(*args):
+        return subprocess.run(["git", "-C", SEEDSIGNER_SRC, *args], check=True, capture_output=True,
+                              text=True).stdout
+    try:
+        head, dirty = git("rev-parse", "HEAD").strip(), bool(git("status", "--porcelain").strip())
+    except (OSError, subprocess.CalledProcessError):
+        return "(not a git checkout)"
+    return f"{head} ({'DIRTY' if dirty else 'clean'})"
 
 
 S, D = load_pqsb()
@@ -68,6 +97,90 @@ def check(cond, msg):
     if not cond:
         raise RuntimeError(msg)
 
+
+# ---- derivation version 3, as specified in the Jade checkout's docs/pqsb.md (its reference code, adapted)
+DERIVATION = 3
+LABEL_ROOT, LABEL_LOCK = b"pqsb-segwit/v3/root", b"pqsb-segwit/v3/lock"
+LABEL_SCALARS, LABEL_KEY = b"pqsb-segwit/v3/scalars", b"pqsb-segwit/v3/key"
+
+
+def bip39_seed(mnemonic, passphrase=""):
+    n = lambda s: unicodedata.normalize("NFKD", s).encode()                   # noqa: E731
+    return hashlib.pbkdf2_hmac("sha512", n(mnemonic), b"mnemonic" + n(passphrase), 2048)
+
+
+def lock_seeds_v3(seed, net, level_code, index):
+    """(root32, lock32, scalar_seed, key_seed) of one lock from the 64-byte BIP 39 seed."""
+    check(len(seed) == 64 and net in (0, 1) and 0 <= level_code < 1 << 32 and 0 <= index <= MAX_INDEX,
+          "lock_seeds_v3: bad input")
+    root32 = hmac.new(LABEL_ROOT, seed, hashlib.sha512).digest()[:32]
+    msg = LABEL_LOCK + bytes([net]) + level_code.to_bytes(4, "big") + index.to_bytes(4, "big")
+    lock32 = hmac.new(root32, msg, hashlib.sha256).digest()
+    return (root32, lock32,
+            hmac.new(lock32, LABEL_SCALARS, hashlib.sha256).digest(),
+            hmac.new(lock32, LABEL_KEY, hashlib.sha256).digest())
+
+
+# docs/pqsb.md, "Check values": (passphrase, net, level code, index, root32, lock32, scalar_seed, key_seed)
+SPEC_CHECKS = [
+    ("", 1, 80, 0, "a7bfbf80f8c89e1c55c9b284a5578460faacebe15bcb07e9b95e2cc58ee08dfd",
+     "9198ce336be9a42aefb6064c573ec32af5ed8e37e4f370d11095dcbf0d095503",
+     "ac0af6df97959ca28f755f81ee852299d8a8ee4a61eaa7a8b3952a1aeda3e73f",
+     "123f721cc74e9ee0d53933ad59d17176787ce515a35a74baa0e67ee61ca24445"),
+    ("", 1, 64, 1, "a7bfbf80f8c89e1c55c9b284a5578460faacebe15bcb07e9b95e2cc58ee08dfd",
+     "cd4c59c79163086991d3c4eafa1fea62a6c89a794cee6ffdb8d380c0efec2756",
+     "98fc8cd15cb77d4e4226558f4bb778a6432153e3c977736cad3644b9b9442dcb",
+     "2fda6ceb0dc04a0e513e7ce1bc311d505ccf9edbe7c56fd4f6eab2105f192bb5"),
+    ("", 1, 1080, 0, "a7bfbf80f8c89e1c55c9b284a5578460faacebe15bcb07e9b95e2cc58ee08dfd",
+     "0576e6276cc81a569666e66aac5a59ae599f371f2151b9911a0fda5c109aeccd",
+     "ff8fce86cc09c678d3bddbd4962ecf7a2cff3df99c7f18b5a139b5ac11cfe3df",
+     "e5708b6e90f1eb949b9d6f789bc7e008a9b7c3aa6b429b3f1972f00207b6a475"),
+    ("", 1, 95, 2147483647, "a7bfbf80f8c89e1c55c9b284a5578460faacebe15bcb07e9b95e2cc58ee08dfd",
+     "4168388515fd417ff7662a4167cf783e686468eb6a3e6dd4db14f5402e586271",
+     "196d16426d890ed7598eafc98321ca8a3f4c7f27802e837cd4cfbc7f07ed6967",
+     "2658d12836b5da4d6c7e6da82398387cf54218c679a253badee5e633b30bb55c"),
+    ("pqsb-test", 1, 80, 0, "509d015f44206065d7482f62e837273ffce05c9a8845ca5cb9d9b62084b53aa3",
+     "e65d628120580edaa6e892dff4de951bfcba04aab63343f6ec5b2fb9174fb4ae",
+     "f467fb41915b3e27a08fc7afdfbeb11d058ead9370aeddbeddac88e27fd3c59e",
+     "37320f2c8459207339fc6569c7b4887fdc347cabd4d2ffd5092a7380763314a0"),
+    ("", 0, 80, 0, "a7bfbf80f8c89e1c55c9b284a5578460faacebe15bcb07e9b95e2cc58ee08dfd",
+     "9a944f6903682fbd137a19ca5483352ef31d7caef2bae1cec1957ea39b71c473",
+     "b5ec1c81f249e02638e1ac8c9659c64f60e2002542921e299dc500545ff053c0",
+     "6a9ced9c1f8e66a74ac974dc378cc2a508083050a5d628a195f2d5b7b9fb5d0e"),
+]
+
+
+def check_spec():
+    """This file's derivation must give the six check values of docs/pqsb.md; its BIP 39 seed must be embit's."""
+    for pp, net, lc, idx, *want in SPEC_CHECKS:
+        seed = bip39_seed(TEST_MNEMONIC, pp)
+        check(seed == bip39.mnemonic_to_seed(TEST_MNEMONIC, pp), "BIP 39 seed differs from embit's")
+        got = [x.hex() for x in lock_seeds_v3(seed, net, lc, idx)]
+        check(got == want, f"check value ({pp!r}, {net}, {lc}, {idx}) not reproduced: {got}")
+    return len(SPEC_CHECKS)
+
+
+def require_v3():
+    """The loaded device.py must be at derivation version 3: its stream labels are the version-3 ones and it has
+    lock_roots and lock_seeds (compared with this file for every vector). scalars_from_seed and key_from_seed must read
+    the label constants at call time: their output must change when a constant does."""
+    labels = (D.LABEL_SCALARS, D.LABEL_KEY)
+    if labels != (LABEL_SCALARS, LABEL_KEY) or not hasattr(D, "lock_roots") or not hasattr(D, "lock_seeds"):
+        raise RuntimeError(f"SeedSigner device.py is not at derivation version 3 (stream labels {labels}, lock_roots "
+                           f"{'present' if hasattr(D, 'lock_roots') else 'missing'}): use a version-3 checkout")
+    probe = bytes(range(32))
+    scal, key = D.scalars_from_seed(probe, 64), D.key_from_seed(probe)
+    D.LABEL_SCALARS, D.LABEL_KEY = b"pqsb-segwit/probe/scalars", b"pqsb-segwit/probe/key"
+    try:
+        check(D.scalars_from_seed(probe, 64) != scal, "scalars_from_seed does not read LABEL_SCALARS at call time")
+        check(D.key_from_seed(probe) != key, "key_from_seed does not read LABEL_KEY at call time")
+    finally:
+        D.LABEL_SCALARS, D.LABEL_KEY = LABEL_SCALARS, LABEL_KEY
+    check(D.scalars_from_seed(probe, 64) == scal and D.key_from_seed(probe) == key, "labels not restored")
+
+
+AGREEMENT = {"lock_seeds": 0, "lock_roots": 0}                                 # vectors compared with device.py
+
 # (mnemonic passphrase, jade network, level, index, test, number of outputs)
 CASES = [
     ("", "localtest", 64, 0, False, 1),
@@ -88,11 +201,15 @@ def output_addresses(ss_network, n):
 
 def make_vector(passphrase, jade_net, level, index, test, nouts):
     ss_net = JADE_TO_SS[jade_net]
-    seed = bip39.mnemonic_to_seed(TEST_MNEMONIC, passphrase)
+    seed = bip39_seed(TEST_MNEMONIC, passphrase)
     p = D.Params(ss_net, level, index, test)
-    lock = D.Lock.from_seed(seed, p)
-    scalar_seed, key_seed = D.lock_seeds(seed, p)
-    root32 = D.bip32.HDKey.from_seed(seed).derive(p.path).key.secret
+    net, level_code = (0 if ss_net == "main" else 1), level + (1000 if test else 0)
+    root32, lock32, scalar_seed, key_seed = lock_seeds_v3(seed, net, level_code, index)
+    check(D.lock_roots(seed, p) == (root32, lock32), f"SeedSigner lock_roots disagrees: {p}")
+    AGREEMENT["lock_roots"] += 1
+    check(D.lock_seeds(seed, p) == (scalar_seed, key_seed), f"SeedSigner lock_seeds disagrees: {p}")
+    AGREEMENT["lock_seeds"] += 1
+    lock = D.Lock(p, scalar_seed, D.key_from_seed(key_seed))
     lengths, n, k = S.layout(level, test)
     check(len(lock.scalars) == n, "number of scalars differs from the layout")
 
@@ -121,7 +238,8 @@ def make_vector(passphrase, jade_net, level, index, test, nouts):
     return {
         "mnemonic": TEST_MNEMONIC, "passphrase": passphrase, "network": jade_net, "level": level, "index": index,
         "test": test,
-        "root32": root32.hex(), "scalar_seed": scalar_seed.hex(), "key_seed": key_seed.hex(),
+        "derivation": DERIVATION,
+        "root32": root32.hex(), "lock32": lock32.hex(), "scalar_seed": scalar_seed.hex(), "key_seed": key_seed.hex(),
         "pubkey": lock.pub.hex(),
         "scalars_sha256": hashlib.sha256(b"".join(s.to_bytes(32, "big") for s in lock.scalars)).hexdigest(),
         "script_sha256": hashlib.sha256(lock.script).hexdigest(), "script_len": len(lock.script),
@@ -219,7 +337,7 @@ def address_cases():
 
 def make_addresses():
     """The address cases, each checked by the reference's own check_spend (a one-output spend-request)."""
-    seed = bip39.mnemonic_to_seed(TEST_MNEMONIC, "")
+    seed = bip39_seed(TEST_MNEMONIC, "")
     out = []
     for jade_net, what, address, spk in address_cases():
         check(address is not None and len(address) < 100, f"{what}: no address of under 100 characters")
@@ -254,7 +372,8 @@ HEADER = """\
 /* GENERATED FILE - DO NOT EDIT.
  * Generated by PQSB/pqai-btc-everything/implementation-app/experiments/jade_vectors.py
  * Same content as test_data/pqsb_vectors.json. Byte fields are in the order of the JSON hex strings; txid is in
- * display order. `network` is the Jade network name (e.g. "localtest"). */
+ * display order. `network` is the Jade network name (e.g. "localtest"). Derivation version 3: root32 and lock32 are
+ * the lock's version-3 roots, from the 64-byte BIP39 seed. */
 #ifndef PQSB_VECTORS_INC
 #define PQSB_VECTORS_INC
 
@@ -288,7 +407,9 @@ typedef struct {
     uint8_t level;
     uint32_t index;
     bool test;
+    uint8_t derivation; /* the version of the derivation: 3 */
     uint8_t root32[32];
+    uint8_t lock32[32];
     uint8_t scalar_seed[32];
     uint8_t key_seed[32];
     uint8_t pubkey[33];
@@ -317,7 +438,9 @@ def write_inc(vectors, addresses, path):
         .level = {v['level']},
         .index = {v['index']}u,
         .test = {'true' if v['test'] else 'false'},
+        .derivation = {v['derivation']},
         .root32 = {c_bytes(v['root32'])},
+        .lock32 = {c_bytes(v['lock32'])},
         .scalar_seed = {c_bytes(v['scalar_seed'])},
         .key_seed = {c_bytes(v['key_seed'])},
         .pubkey = {c_bytes(v['pubkey'])},
@@ -387,10 +510,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--jade", default=DEFAULT_JADE, help="Jade checkout (default: the sibling checkout)")
     a = ap.parse_args()
+    checkout = seedsigner_checkout()
+    nspec = check_spec()
+    require_v3()
     vectors = [make_vector(*c) for c in CASES]
     for v in vectors:
         if v["level"] in (64, 80):
             check(v["script_len"] == 1985, f"script_len {v['script_len']} at level {v['level']}, expected 1985")
+    check(AGREEMENT == {"lock_roots": len(vectors), "lock_seeds": len(vectors)},
+          f"not every vector was compared with SeedSigner: {AGREEMENT}")
     addresses = make_addresses()
     json_path = os.path.join(a.jade, "test_data", "pqsb_vectors.json")
     addresses_path = os.path.join(a.jade, "test_data", "pqsb_addresses.json")
@@ -403,9 +531,12 @@ def main():
         json.dump(addresses, f, indent=2, sort_keys=True)
         f.write("\n")
     write_inc(vectors, addresses, inc_path)
+    print(f"derivation {DERIVATION}: {nspec} check values reproduced; SeedSigner lock_roots and lock_seeds agree for "
+          f"{AGREEMENT['lock_roots']} and {AGREEMENT['lock_seeds']} of {len(vectors)} vectors. SeedSigner checkout at "
+          f"{checkout}, sha256 " + ", ".join(f"{k} {h}" for k, h in sorted(LOADED.items())))
     print(f"{len(vectors)} vectors, all checked against qsb2, and {len(addresses)} address cases, checked by the "
-          f"reference's check_spend -> {json_path}, {addresses_path}, {inc_path}")
-
+          f"reference's check_spend -> test_data/pqsb_vectors.json, test_data/pqsb_addresses.json and "
+          f"main/pqsb_vectors.inc of {os.path.basename(os.path.abspath(a.jade))}")
 
 if __name__ == "__main__":
     main()

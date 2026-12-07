@@ -145,9 +145,12 @@ Notes:
 - **The derivation.** The HMAC stream was written for the prototypes, is not audited, and is not aligned with BIP 32 or
   BIP 85.
 - **The exchange format.** There is no PSBT-like format; host and device pass Python objects.
-- **Secrets after release.** Once released, the secrets are in the host's memory in the clear. That is allowed by
-  design: the spend publishes them on chain anyway, and the coin does not move without the device's signature. The
-  combination of a quantum computer and a compromised host still stands, as in section 6.
+- **Secrets after release.** Once released, the secrets are in the host's memory in the clear, and they are more than
+  the spend publishes: a spend shows the openings of 8 or 9 of the lock's scalars, while the released secrets give all
+  79 or 88. From that moment the lock is protected only by the device's ordinary signature, whether or not the spend
+  is mined, so each lock is single-use: never fund it again, and spend any coin left on it promptly. The coin still
+  does not move without the device's signature. The combination of a quantum computer and a compromised host still
+  stands, as in section 6.
 
 ## 8. On SeedSigner
 
@@ -156,9 +159,12 @@ The SegWit device now runs as SeedSigner code: a SeedSigner clone beside the PQS
 
 * The device keeps no state: every request rebuilds the lock from the seed and (network, level, index), so the
   "registered script" of the Python prototype is no longer needed.
-* Derivation is BIP 32 `m/83696968'/9000'/<net>'/<level>'/<index>'`, then two independent HMAC branches: a scalar seed
-  (released to the host for a confirmed spend) and a key seed (never released). This is experimental and not
-  a registered BIP 85 application.
+* Derivation (version 3) is HMAC from the BIP 39 seed, with no BIP 32 key on the way: a root from the seed, a per-lock
+  value from the root and (net, level, index), then two independent HMAC branches: a scalar seed (released to the host
+  for a confirmed spend) and a key seed (never released). Version 2 took the root from a BIP 32 hardened path; a
+  quantum attacker who holds the wallet's root xpub can derive every child of it, hardened or not, so that was
+  dropped. Version-3 locks differ from version-2 locks of the same mnemonic. The rule and check values are in
+  SeedSigner's `docs/pqsb.md` and in the Jade fork's `docs/pqsb.md`. Experimental and unreviewed.
 * Host and device exchange messages as UR `bytes` animated QR codes: `lock-request`, `spend-request` and
   `sign-request`, answered by `lock`, `secrets` and `signature`. The requests are JSON (`pqsb: 2`). Each response is
   **one static QR** of text, 124 to 169 characters; the secrets are the 32-byte scalar seed and the lock's parameters.
@@ -206,3 +212,127 @@ Still open:
 * Every device response is one frame. The host's requests still animate, 3 to 11 frames, on the host's large screen.
 * With stateless signing, the sign screen is the only guard: the user must check the address there.
 * Legacy is not ported.
+
+## 9. On Jade
+
+The SegWit device also runs as Jade firmware: a Jade clone beside the PQSB clone, `../jade` from the PQSB root, on a
+local branch `pqsb` over upstream 661fa0f (15 commits at d16e44d, then one commit that changes only the documentation),
+documented in its `docs/pqsb.md`. It has run only in Jade's QEMU emulator and in libjade (Jade built as a Linux
+library), never on a device. Mainnet and Liquid are refused. `jade_host.py` and `jade_vectors.py`, the scripts used
+below, are in this folder.
+
+* The derivation is version 3, the same as SeedSigner's: HMAC from the BIP 39 seed, with no BIP 32 key on the way (see
+  section 8 for the rule and why). Version 2 took the root from a BIP 32 hardened path, which a quantum attacker who
+  holds the wallet's root xpub can derive from, and Jade lets a host read that xpub, so it was dropped. Version-3 locks
+  differ from version-2 locks of the same mnemonic, and this firmware derives only version-3 locks.
+* The same mnemonic (and passphrase), network, level and lock index give the same lock on Jade and on SeedSigner, as
+  far as 8 fixed vectors show. The vectors were generated against SeedSigner commit dde14b1 (branch `pqsb-device` of
+  github.com/jianmliu/seedsigner, a clean checkout). `jade_vectors.py` computes the four seeds (root, lock value,
+  scalar seed, key seed) itself from the written specification, after reproducing the specification's six check
+  values; for all 8 vectors, SeedSigner's `lock_roots` and `lock_seeds` gave the same four values. The scalars, key,
+  script, address and digest come from SeedSigner's functions and are checked against `qsb2`. The firmware's selfcheck
+  checks the same vectors.
+* A wallet without a 64-byte BIP 39 seed in Jade's memory is refused on every PQSB message (`INTERNAL_ERROR`, "PQSB
+  needs the wallet's BIP39 seed: restore the wallet from its recovery phrase"). These are a wallet that firmware older
+  than 0.1.33 set up without a passphrase (Jade then kept only its master key), and, in debug builds only, a wallet
+  set by `debug_set_mnemonic` with a 32-byte seed and the one `debug_handshake` stores. Every other way of loading a
+  wallet gives the seed. Details are in Jade's `docs/pqsb.md`.
+* Host and device talk over Jade's own USB (CBOR) messages, not QR codes: `pqsb_get_lock` returns the address, public
+  key, fingerprint and the whole script; `pqsb_get_secrets` returns the 32-byte scalar seed; `pqsb_sign` returns
+  DER + SIGHASH_ALL.
+* Screens: each output with its full address, then "Spend From" (the lock's level, index and fingerprint), then coin
+  and fee (with a warning above 10%), then, for the secrets, "Secrets for this lock will leave the device".
+
+**The secrets, and why each lock is single-use.** The search needs every scalar, so for a spend the user confirms,
+the device releases the lock's scalar seed, from which all 79 (or 88) scalars follow. A spend shows far less: one
+opening per position (9, or 8 at levels 87 and 95) and the tags (SHA-256 of an opening) of the 4 (or 6) pinned
+positions, and the level's bound is for a forger who has only that. So from the moment the seed leaves the device, the
+lock is protected only by its ordinary ECDSA key, whether or not the spend is mined, and so is every coin at its
+address. Never fund such a lock again, spend anything left on it promptly, and treat each lock as single-use. The seed
+is not encrypted because its recipient is the host, which needs it in the clear to search. A `localtest` lock and the
+`testnet` lock of the same level and index are the same lock (only the address prefix differs), so releasing one
+releases the other.
+
+**Setting up.** Jade's builder image is amd64 only, so on Apple Silicon everything in it runs under emulation (a clean
+QEMU build took 4 to 9 minutes here). The full commands are in Jade's `docs/pqsb.md` under "Commands"; in short,
+from the Jade checkout:
+
+```sh
+IMG=blockstream/jade_builder@sha256:cbf0aabee7513dc8cad8f1d69a5e00f5b73bcd0965a44254627c0de4bfc8c4f2  # Dockerfile.qemu
+# the host's Python: Jade's pinned packages without their hashes, plus pytest (never pytest-timeout)
+python3 -m venv .venv-pqsb
+grep -hoE '^[A-Za-z0-9_.-]+==[^ ]+' requirements.txt pinserver/requirements.txt > /tmp/req-nohash.txt
+.venv-pqsb/bin/pip install -r /tmp/req-nohash.txt pytest
+# the image's Python, for libjade (case B)
+docker run --rm --platform linux/amd64 -v $PWD:/jade $IMG /bin/bash -c "cd /jade && \
+  grep -hoE '^[A-Za-z0-9_.-]+==[^ ]+' requirements.txt pinserver/requirements.txt > /tmp/req.txt && \
+  pip install --target /jade/.pylibs-linux -r /tmp/req.txt pytest"
+# QEMU: a --ci build, whose screens confirm themselves after 100 ms; then start it (a fresh device each start)
+docker run --rm --platform linux/amd64 -v $PWD:/jade $IMG /bin/bash -c "cd /jade && \
+  pushd /opt/esp/idf && . ./export.sh && popd && ./tools/switch_to.sh qemu --dev --ci --psram && \
+  idf.py build && ./tools/fwprep.py build/jade.bin build"
+docker run -d --rm --name jade_qemu --platform linux/amd64 -v $PWD:/jade \
+  -p 127.0.0.1:30121:30121/tcp -p 127.0.0.1:30122:30122/tcp $IMG /bin/bash -c \
+  "cd /jade && ./main/qemu/make_flash_img.sh && ./main/qemu/qemu_run.sh && sleep infinity"
+# ... runs ...
+docker stop jade_qemu
+```
+
+**Running `jade_host.py`.** It needs `bitcoind` (`BITCOIN_BIN` is the directory that holds it), the Jade venv above,
+and the Jade checkout on `PYTHONPATH` for its `jadepy`. The reference code it loads imports `embit`; if the venv has
+none, the script reads it from SeedSigner's venv (`../seedsigner/.venv` from the PQSB root, or `$SEEDSIGNER_SITE`).
+From `implementation-app`:
+
+```sh
+J=../../../jade
+BITCOIN_BIN=/opt/homebrew/bin PYTHONPATH=$J $J/.venv-pqsb/bin/python experiments/jade_host.py \
+    --jade tcp:localhost:30121 --level 64          # or --test
+```
+
+* It starts a throwaway regtest node, replaces the device's wallet with the test mnemonic through
+  `debug_set_mnemonic` (so a debug firmware is needed), builds the lock on the device, checks it, funds it, gets the
+  secrets, searches, gets the signature and mines the spend.
+* Because it replaces the wallet, it refuses any `--jade` other than a `tcp:` emulator address unless
+  `--i-know-this-wipes-the-device-wallet` is given.
+* Case B runs on its own, device only, on a libjade built with `--no-ci` (screens that wait for button events),
+  inside the builder image. From the Jade checkout:
+
+```sh
+E=/path/to/PQSB/pqai-btc-everything/implementation-app/experiments
+docker run --rm --platform linux/amd64 -v $PWD:/jade $IMG /bin/bash -c 'cd /jade && ./libjade/make_libjade.sh Debug --no-ci'
+docker run --rm --platform linux/amd64 -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/jade/.pylibs-linux:/jade \
+  -e LD_LIBRARY_PATH=/jade/build_linux/libjade -v $PWD:/jade -v $E:/exp:ro $IMG /bin/bash -c \
+  'cd /jade && python /exp/jade_host.py --case-b-libjade --level 64'      # also --level 64 --test
+docker run --rm --platform linux/amd64 -v $PWD:/jade $IMG /bin/bash -c 'cd /jade && ./libjade/make_libjade.sh Debug'
+```
+
+**Results** (2026-12-07; QEMU `--ci` firmware, version string `1.0.42-16-gd16e44db`, built from d16e44d with derivation
+version 3; in Docker on the Mac, search on the Mac's GPU).
+
+| Case | test limits | 64 |
+|---|---|---|
+| Honest spend, signed by Jade | mined | mined |
+| A. Host signs the last check itself | refused | refused |
+| B. Host asks Jade to pay the attacker (libjade `--no-ci`) | Jade shows the attacker's address; the user declines; no signature, no secrets | same |
+| C. Jade's signature moved to the redirect | refused | refused |
+| Searches (honest spend; redirect) | 4,096 tries, 0.1 s; 4,096 tries, 0.1 s | 65,536 tries, 0.1 s; 458,752 tries, 0.3 s |
+| Txid of the mined spend (vsize 1,061) | `d347da75…a196a` | `8555c9a9…1cc4` |
+
+Full txids: `d347da752f6c01f2d4be6cb9f644a38e6eeaf2521be40d0fcf5efd57a89a196a` (test limits) and
+`8555c9a98f4cad88e7696062aa194ee7263abf591ecdc0162c3e409c4c591cc4` (level 64). Each regtest run uses a fresh chain, so
+these txids exist only in those runs. At level 64 the lock was the fixed vector 0's (fingerprint 9286658b). Case B ran
+on libjade `--no-ci` (display 320 x 170) at level 64 and at level 64 with `--test`, and passed both. On the same
+firmware, `test_pqsb.py` passed 11 of 11 tests on QEMU and on libjade, and Jade's pytest suite passed (QEMU: 259
+passed, 16 skipped; libjade: 275 passed).
+
+**Level 80 was not re-run with version 3.** Its only full spend (42.8 s for the honest search, 2.87 billion tries;
+txid `d6e4b3fbdc2b749781ead3b64cf14e311ba52e74ccc7c109c17816e929426adf`) was a version-2 run on an earlier firmware
+build, so it says nothing about version 3 and is not a result of this firmware. Levels 72, 87, 88 and 95 have never run
+end to end; 87 and 95 are covered by the fixed vectors and the selfcheck, 72 and 88 by the selfcheck's size and
+structure checks only.
+
+Limits, in short: Jade has run only in QEMU and libjade, never on a device; mainnet is refused; the derivation (version
+3) and the message format are this prototype's own and not audited; wallets without a BIP 39 seed are refused, and
+version-2 locks are not supported; each lock is single-use once its secrets are released; at the sign step the screen is
+the only guard, and it does not show the outpoint, version, locktime or sequence. The full list is in Jade's
+`docs/pqsb.md`.

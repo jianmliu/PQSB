@@ -37,7 +37,9 @@ image" in docs/pqsb.md). From the Jade checkout, with IMG the builder image of i
         'cd /jade && python /exp/jade_host.py --case-b-libjade [--level 64] [--index 0] [--test] [--screens DIR]'
 
 The host gets the lock's scalars from the 32-byte scalar_seed with SeedSigner's reference rule
-(seedsigner.pqsb.device.scalars_from_seed), loaded by file path as experiments/jade_vectors.py does. That module
+(seedsigner.pqsb.device.scalars_from_seed), loaded by file path as experiments/jade_vectors.py does. That checkout must
+be at derivation version 3, the device's; at start-up the function must give the scalars of the Jade checkout's first
+fixed vector. That module
 imports embit; if the interpreter has none, the SeedSigner venv's site-packages is appended to the end of sys.path
 (read only; $SEEDSIGNER_SITE overrides its location).
 
@@ -107,7 +109,42 @@ def load_reference():
         sub.loader.exec_module(m)
         setattr(pkg, name, m)
         out.append(m)
+    use_v3_labels(*out)
     return out
+
+
+# The device's derivation is version 3 (Jade's docs/pqsb.md): its scalar seed gives the scalars through the stream
+# labelled 'pqsb-segwit/v3/scalars'
+V3_LABEL_SCALARS, V3_LABEL_KEY = b'pqsb-segwit/v3/scalars', b'pqsb-segwit/v3/key'
+
+
+def use_v3_labels(S, D):
+    """Require the loaded device.py to be at derivation version 3, then check that scalars_from_seed honours its label:
+    it must read the constant at call time, and it must give the scalars of the Jade checkout's first fixed vector
+    (derivation 3) from that vector's seed."""
+    labels = (D.LABEL_SCALARS, D.LABEL_KEY)
+    if labels != (V3_LABEL_SCALARS, V3_LABEL_KEY):
+        raise SystemExit(f'SeedSigner device.py is not at derivation version 3 (stream labels {labels}): use a '
+                         'version-3 checkout')
+    probe = bytes(range(32))
+    before = D.scalars_from_seed(probe, 64)
+    D.LABEL_SCALARS = b'pqsb-segwit/probe/scalars'
+    try:
+        if D.scalars_from_seed(probe, 64) == before:
+            raise SystemExit('SeedSigner scalars_from_seed does not read LABEL_SCALARS at call time')
+    finally:
+        D.LABEL_SCALARS = V3_LABEL_SCALARS
+    import jadepy
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(jadepy.__file__))), 'test_data',
+                        'pqsb_vectors.json')
+    with open(path) as f: v = json.load(f)[0]
+    if v.get('derivation') != 3: raise SystemExit(f'{path}: the fixed vectors are not of derivation 3')
+    scalars = D.scalars_from_seed(bytes.fromhex(v['scalar_seed']), v['level'], v['test'])
+    got = hashlib.sha256(b''.join(x.to_bytes(32, 'big') for x in scalars)).hexdigest()
+    if got != v['scalars_sha256']:
+        raise SystemExit(f"SeedSigner scalars_from_seed does not give the first fixed vector's scalars ({path})")
+    print("host scalars: SeedSigner device.py at version 3; known answer of the first fixed vector "
+          "(test_data/pqsb_vectors.json) PASS", flush=True)
 
 
 def free_port():
