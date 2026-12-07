@@ -31,10 +31,10 @@ MNEMONIC = "abandon " * 11 + "about"          # a well-known test mnemonic: regt
 
 
 def qr_transfer(msg: dict, label: str, stats: list) -> dict:
-    """msg shown as the device shows it (UR bytes parts at the default medium density, or one static QR for the
-    secrets) and read back by SeedSigner's decoder, as a camera would."""
+    """msg shown as it is shown (a host's request as UR bytes parts at SeedSigner's default medium density, a
+    device's response as one static QR) and read back by SeedSigner's decoder, as a camera would."""
     data = D.encode(msg)
-    if msg['type'] == 'secrets':
+    if msg['type'] in D.TEXT_TYPES:
         enc = GenericStaticQrEncoder(data=data.decode())
     else:
         enc = UrBytesQrEncoder(data=data, qr_density=SettingsConstants.DENSITY__MEDIUM)
@@ -142,7 +142,7 @@ def main():
         node.call('sendrawtransaction', raw); node.call('generatetoaddress', 1, node.addr)
         conf = node.call('getrawtransaction', tx.txid(), True, node.call('getbestblockhash'))['confirmations']
         print(f'mined: {conf == 1}, txid {tx.txid()}, vsize {tx.vsize():,}')
-        print('QR transfers (UR bytes at medium density, the default; secrets as one static QR):')
+        print('QR transfers (requests: UR bytes at medium density, the default; responses: one static QR):')
         for label, size, parts, shown in stats:
             print(f'  {label:<32} {size:>5,} bytes  {parts:>3} parts  {shown:>3} frames read')
     finally:

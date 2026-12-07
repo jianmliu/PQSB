@@ -160,8 +160,8 @@ The SegWit device now runs as SeedSigner code: a SeedSigner clone beside the PQS
   (released to the host for a confirmed spend) and a key seed (never released). This is experimental and not
   a registered BIP 85 application.
 * Host and device exchange messages as UR `bytes` animated QR codes: `lock-request`, `spend-request` and
-  `sign-request`, answered by `lock`, `secrets` and `signature`. All are JSON (`pqsb: 2`) except `secrets`: the
-  32-byte scalar seed with the lock's parameters, 129 characters of text in **one static QR**.
+  `sign-request`, answered by `lock`, `secrets` and `signature`. The requests are JSON (`pqsb: 2`). Each response is
+  **one static QR** of text, 124 to 169 characters; the secrets are the 32-byte scalar seed and the lock's parameters.
 * The views are scanned from the main menu: select seed, then each output, then coin and fee (with a warning above
   10%), then "Secrets will leave" or Sign, then the QR.
 * The secrets are computed inside the QR view, never passed as view arguments, which SeedSigner logs. A test checks
@@ -169,7 +169,7 @@ The SegWit device now runs as SeedSigner code: a SeedSigner clone beside the PQS
 
 ![The PQSB views on SeedSigner](img/seedsigner_pqsb_screens.png)
 
-**Tests.** SeedSigner's suite runs 445 tests, all passing: the 411 it had and 34 new ones. The new tests check the
+**Tests.** SeedSigner's suite runs 446 tests, all passing: the 411 it had and 35 new ones. The new tests check the
 script, address, separators, digest and signature against `qsb2`; refusals of bad requests; and the flows, including
 going back from the warning, which releases nothing.
 
@@ -193,16 +193,16 @@ QR frames at SeedSigner's default medium density:
 
 | Message | Size | Frames |
 |---|---|---|
-| lock-request | 86 B | 3 |
-| lock | 255 B | 9 |
-| spend-request | 250 B | 9 |
+| lock-request (host's screen) | 86 B | 3 |
+| **lock** (static text) | **124 chars** | **1** (was 9) |
+| spend-request (host's screen) | 250 B | 9 |
 | **secrets** (scalar seed, static text) | **129 chars** | **1** (was 87: 79 scalars as JSON) |
-| sign-request | 304 B | 11 |
-| signature | 260 B | 9 |
+| sign-request (host's screen) | 304 B | 11 |
+| **signature** (static text) | **169 chars** | **1** (was 9) |
 
 Still open:
 
 * Not run on a real device.
-* `lock` and `signature` still take 9 frames each; as static text they would fit one.
+* Every device response is one frame. The host's requests still animate, 3 to 11 frames, on the host's large screen.
 * With stateless signing, the sign screen is the only guard: the user must check the address there.
 * Legacy is not ported.
