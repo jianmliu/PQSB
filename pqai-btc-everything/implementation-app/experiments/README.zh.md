@@ -137,14 +137,14 @@ Legacy 的出金也是非标准交易（`scriptsig-size`），所以用 `generat
 SegWit 版的设备端已经改写成 SeedSigner 的代码，放在与 PQSB 克隆同级的 SeedSigner 克隆里（从 PQSB 根目录看是 `../seedsigner`，基于上游提交 5f7bffd），说明见其中的 `docs/pqsb.md`。
 
 * **不保存状态：** 每个请求都从"种子 + 网络 + 等级 + 锁编号"重建锁，所以原型里的"登记脚本"不再需要。
-* **派生：** 先用 BIP32 路径 `m/83696968'/9000'/<网络>'/<等级>'/<锁编号>'` 取出私钥，再做 HMAC 派生。这是实验性的，不是注册过的 BIP85 应用。
-* **数据交换：** 电脑和设备之间的消息放在 UR `bytes` 动态二维码里，除 `secrets` 外都是 JSON（`pqsb: 1`）；`secrets` 用二进制编码，50 + 32N 字节。请求有三种：`lock-request`、`spend-request`、`sign-request`；对应的响应是 `lock`、`secrets`、`signature`。
+* **派生：** 先用 BIP32 路径 `m/83696968'/9000'/<网络>'/<等级>'/<锁编号>'` 取出私钥，再用 HMAC 分成互相独立的两支：标量种子（确认出金后交给电脑）和签名密钥种子（永不离开设备）。这是实验性的，不是注册过的 BIP85 应用。
+* **数据交换：** 电脑和设备之间的消息放在 UR `bytes` 动态二维码里，除 `secrets` 外都是 JSON（`pqsb: 2`）；`secrets` 只含 32 字节的标量种子和锁的参数，是 129 个字符的文本，**一张静态二维码**就能放下。请求有三种：`lock-request`、`spend-request`、`sign-request`；对应的响应是 `lock`、`secrets`、`signature`。
 * **界面流程：** 在主菜单扫码 → 选种子 → 逐个确认输出 → 确认金额和手续费（超过 10% 会警告）→"Secrets will leave"或"Sign"→ 显示二维码。
 * **秘密不进日志：** 秘密在显示二维码的 View 内部才计算，不作为 View 参数传递，因为 SeedSigner 会把 View 参数写进日志。有一个测试专门检查 DEBUG 日志里没有秘密。
 
 ![SeedSigner 上的 PQSB 界面](img/seedsigner_pqsb_screens.png)
 
-**测试：** SeedSigner 的测试套件共 443 个，全部通过：原有 411 个，新增 32 个。新增测试包括：
+**测试：** SeedSigner 的测试套件共 445 个，全部通过：原有 411 个，新增 34 个。新增测试包括：
 * 与 `qsb2` 逐字节对比脚本、地址、OP_CODESEPARATOR 位置、sighash 和签名；
 * 对错误请求的拒绝；
 * 各个界面流程，包括在警告界面返回时不会导出任何秘密。
@@ -164,19 +164,20 @@ BITCOIN_BIN=/opt/homebrew/bin DYLD_LIBRARY_PATH=/opt/homebrew/lib PYTHONPATH=../
 | C. 把设备的签名挪到这笔转给自己的交易上 | 共识库拒绝 | 同左 | 同左 |
 | 用时 | 秒级 | 2 秒 | 21 秒（这次搜索运气好，用了 9.3 亿次尝试） |
 
-高密度下各消息的二维码大小：
+SeedSigner 默认的中密度下，各消息需要的二维码帧数：
 
-| 消息 | 大小 | UR 分片数 |
+| 消息 | 大小 | 帧数 |
 |---|---|---|
-| lock-request | 85 字节 | 1 |
-| lock | 254 字节 | 3 |
-| spend-request | 249 字节 | 3 |
-| **secrets**（二进制） | **2,578 字节** | **22**（JSON 时为 44） |
-| sign-request | 303 字节 | 3 |
-| signature | 260 字节 | 3 |
+| lock-request | 86 字节 | 3 |
+| lock | 255 字节 | 9 |
+| spend-request | 250 字节 | 9 |
+| **secrets**（标量种子，静态文本） | **129 字符** | **1**（原来 79 个标量用 JSON 传时是 87 帧） |
+| sign-request | 304 字节 | 11 |
+| signature | 260 字节 | 9 |
 
 尚未完成：
 
 * 还没在真设备上运行。
+* `lock` 和 `signature` 仍各要 9 帧；改成静态文本后也能各用一帧。
 * 设备不保存状态，所以签名界面是唯一的防线：用户必须在这一步核对收款地址。
 * Legacy 版还没有移植。

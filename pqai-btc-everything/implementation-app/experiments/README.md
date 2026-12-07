@@ -156,11 +156,12 @@ The SegWit device now runs as SeedSigner code: a SeedSigner clone beside the PQS
 
 * The device keeps no state: every request rebuilds the lock from the seed and (network, level, index), so the
   "registered script" of the Python prototype is no longer needed.
-* Derivation is BIP 32 `m/83696968'/9000'/<net>'/<level>'/<index>'`, then the HMAC stream. This is experimental and not
+* Derivation is BIP 32 `m/83696968'/9000'/<net>'/<level>'/<index>'`, then two independent HMAC branches: a scalar seed
+  (released to the host for a confirmed spend) and a key seed (never released). This is experimental and not
   a registered BIP 85 application.
 * Host and device exchange messages as UR `bytes` animated QR codes: `lock-request`, `spend-request` and
-  `sign-request`, answered by `lock`, `secrets` and `signature`. All are JSON (`pqsb: 1`) except `secrets`, which is
-  binary: 50 + 32N bytes.
+  `sign-request`, answered by `lock`, `secrets` and `signature`. All are JSON (`pqsb: 2`) except `secrets`: the
+  32-byte scalar seed with the lock's parameters, 129 characters of text in **one static QR**.
 * The views are scanned from the main menu: select seed, then each output, then coin and fee (with a warning above
   10%), then "Secrets will leave" or Sign, then the QR.
 * The secrets are computed inside the QR view, never passed as view arguments, which SeedSigner logs. A test checks
@@ -168,7 +169,7 @@ The SegWit device now runs as SeedSigner code: a SeedSigner clone beside the PQS
 
 ![The PQSB views on SeedSigner](img/seedsigner_pqsb_screens.png)
 
-**Tests.** SeedSigner's suite runs 443 tests, all passing: the 411 it had and 32 new ones. The new tests check the
+**Tests.** SeedSigner's suite runs 445 tests, all passing: the 411 it had and 34 new ones. The new tests check the
 script, address, separators, digest and signature against `qsb2`; refusals of bad requests; and the flows, including
 going back from the warning, which releases nothing.
 
@@ -188,19 +189,20 @@ BITCOIN_BIN=/opt/homebrew/bin DYLD_LIBRARY_PATH=/opt/homebrew/lib PYTHONPATH=../
 | C. The device's signature on the redirect | consensus: no | same | same |
 | Run time | seconds | 2 s | 21 s (a lucky search: 0.93 billion tries) |
 
-QR sizes at high density:
+QR frames at SeedSigner's default medium density:
 
-| Message | Size | UR parts |
+| Message | Size | Frames |
 |---|---|---|
-| lock-request | 85 B | 1 |
-| lock | 254 B | 3 |
-| spend-request | 249 B | 3 |
-| **secrets** (binary) | **2,578 B** | **22** (44 as JSON) |
-| sign-request | 303 B | 3 |
-| signature | 260 B | 3 |
+| lock-request | 86 B | 3 |
+| lock | 255 B | 9 |
+| spend-request | 250 B | 9 |
+| **secrets** (scalar seed, static text) | **129 chars** | **1** (was 87: 79 scalars as JSON) |
+| sign-request | 304 B | 11 |
+| signature | 260 B | 9 |
 
 Still open:
 
 * Not run on a real device.
+* `lock` and `signature` still take 9 frames each; as static text they would fit one.
 * With stateless signing, the sign screen is the only guard: the user must check the address there.
 * Legacy is not ported.

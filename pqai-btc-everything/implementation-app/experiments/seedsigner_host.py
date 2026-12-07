@@ -22,7 +22,7 @@ from qsb2.tx import parse_tx, p2wsh_address, script_of_address           # noqa:
 from hw_cosign_regtest import HostLock, search_spend                      # noqa: E402
 
 from seedsigner.models.decode_qr import DecodeQR                          # noqa: E402
-from seedsigner.models.encode_qr import UrBytesQrEncoder                  # noqa: E402
+from seedsigner.models.encode_qr import GenericStaticQrEncoder, UrBytesQrEncoder  # noqa: E402
 from seedsigner.models.seed import Seed                                   # noqa: E402
 from seedsigner.models.settings import SettingsConstants                  # noqa: E402
 from seedsigner.pqsb import device as D, script as S                      # noqa: E402
@@ -31,15 +31,20 @@ MNEMONIC = "abandon " * 11 + "about"          # a well-known test mnemonic: regt
 
 
 def qr_transfer(msg: dict, label: str, stats: list) -> dict:
-    """msg shown as UR bytes QR parts and read back by SeedSigner's decoder, as a camera would."""
-    enc = UrBytesQrEncoder(data=D.encode(msg), qr_density=SettingsConstants.DENSITY__HIGH)
+    """msg shown as the device shows it (UR bytes parts at the default medium density, or one static QR for the
+    secrets) and read back by SeedSigner's decoder, as a camera would."""
+    data = D.encode(msg)
+    if msg['type'] == 'secrets':
+        enc = GenericStaticQrEncoder(data=data.decode())
+    else:
+        enc = UrBytesQrEncoder(data=data, qr_density=SettingsConstants.DENSITY__MEDIUM)
     dec = DecodeQR()
     shown = 0
     while not dec.is_complete:
         dec.add_data(enc.next_part()); shown += 1
         if shown > 20 * enc.seq_len() + 20: raise RuntimeError('QR transfer did not complete')
     assert dec.is_pqsb
-    stats.append((label, len(D.encode(msg)), enc.seq_len(), shown))
+    stats.append((label, len(data), enc.seq_len(), shown))
     return dec.get_pqsb_message()
 
 
@@ -96,7 +101,7 @@ def main():
         value = amount - 2_000
         spend = dict(base, type='spend-request', pqsb=1, outpoint=f'{fid}:{vout}', amount=amount, outputs=[[value, honest_to]])
         sec = dev.handle(spend)
-        scalars = [int(sec['scalars'][i:i + 64], 16) for i in range(0, len(sec['scalars']), 64)]
+        scalars = D.scalars_from_seed(bytes.fromhex(sec['scalar_seed']), a.level, a.test_limits)   # 32 bytes in
         lengths, n, k = S.layout(a.level, a.test_limits)
         lock = HostLock(scalars, bytes.fromhex(lock_msg['pub']), lengths, k)
         assert p2wsh_address('regtest', lock.script) == lock_msg['address'], 'the secrets do not give the lock'
@@ -137,7 +142,7 @@ def main():
         node.call('sendrawtransaction', raw); node.call('generatetoaddress', 1, node.addr)
         conf = node.call('getrawtransaction', tx.txid(), True, node.call('getbestblockhash'))['confirmations']
         print(f'mined: {conf == 1}, txid {tx.txid()}, vsize {tx.vsize():,}')
-        print('QR transfers (UR bytes, high density):')
+        print('QR transfers (UR bytes at medium density, the default; secrets as one static QR):')
         for label, size, parts, shown in stats:
             print(f'  {label:<32} {size:>5,} bytes  {parts:>3} parts  {shown:>3} frames read')
     finally:
