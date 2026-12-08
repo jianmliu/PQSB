@@ -121,8 +121,17 @@ that counts there.
 | Quantum only, during the spend | can be front-run | safe, by the PQSB bound | safe, by the PQSB bound |
 | Compromised host only | lost (without a hardware wallet) | **safe** | **safe** |
 | Quantum + compromised host | lost | lost, but both are needed within the minutes of the spend | lost; the quantum part can be done in advance, and only the host must be compromised when the secrets leave the device |
+| secp256k1 broken classically (claimed, unconfirmed; see the note below), no host compromise | lost once the key is seen | safe, by the PQSB bound | safe, by the PQSB bound; the co-signature adds nothing |
+| secp256k1 broken classically + compromised host | lost | lost from the moment the secrets leave the device for a spend: the host forges the device signature | lost, likewise |
 
 Notes:
+- **A weakened secp256k1.** On 2026-12-07 Bitcoin Core developers proposed a cryptography upgrade in response to a
+  claimed, not yet confirmed, break of secp256k1 ([announcement](https://x.com/fanquake/status/2130074012592099826),
+  [design](https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338)); it does not say whether the
+  break is classical or quantum. The device's protection against a compromised host is an ordinary secp256k1
+  signature, so it would be lost; the PQSB bound would not, since PQSB does not assume elliptic-curve discrete
+  logarithms are hard (`docs/security.md`). The two rows above say what remains. The upgrade's hash-based signatures
+  (SHRINCS) would be the lasting answer; PQSB is a stopgap under today's rules.
 - **Grover.** In principle Grover's algorithm speeds the forger's search quadratically, from 2^80 to about 2^40
   iterations. The iterations run one after another, and fitting them into a window of about ten minutes is far beyond
   any foreseeable quantum hardware. The repository's docs leave this unquantified: this is an estimate, not a proof.
