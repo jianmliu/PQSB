@@ -25,4 +25,5 @@ public import PQSB.PinsParams
 public import PQSB.PinsResources
 public import PQSB.PinsLevel91
 public import PQSB.PinsShared57
+public import PQSB.PinsShared55
 public import PQSB.Toy
