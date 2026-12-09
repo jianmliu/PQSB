@@ -10,7 +10,7 @@ introspection signature of Construction 1. The companion development `introspect
 Theorem 1, as `Introspection.theorem_five`.
 
 - Lean 4.36.0 with Mathlib v4.36.0.
-- 20 Lean files, 6,915 lines, 349 theorems, counted by the keyword `theorem`.
+- 21 Lean files under `PQSB/`, 7,146 lines, 367 theorems, counted by lines that begin with `theorem` (recounted 2026-12-09).
 - No `sorry`, no `native_decide`, no added axioms. Every declaration depends on at most the three
   standard axioms `propext`, `Classical.choice` and `Quot.sound`. This was checked over every
   declaration of this project in the `PQSB` namespace with `Lean.collectAxioms`.
@@ -102,6 +102,7 @@ about the earlier lock without pins, which the paper does not contain.
 | Section 6.4, Tables 1 and 2, Appendix E | For the lock with 79 commitments, nine positions and four pins: forgery target 88.093 bits, with terms `2^-88.0931` and `2^-110.4494`; 80.093 bits; the levels 64, 72 and 96. For a disclosure with at most 120 arrangements the forgery probability of one trial is below `2^-88.093` | `segwit_target_88`, `segwit_terms_88`, `segwit_bound_88`, `segwit_forgery_88`, `segwit_target_80`, `segwit_terms_80`, `segwit_forgery_80`, `segwit_targets_other` | `PinsParams` |
 | Section 6.4 | Nonce count without the signer's filter, `1/(W ∏ a_i) ≈ 2^39.717` at the 88-bit lengths. The paper's `2^39.791` includes the estimated factor 0.95, which is not proved | `segwit_nonce_88`, `segwit_nonce_count_88`, `segwit_nonce_other` | `PinsParams` |
 | Section 6.4, Table 1 (last row), Table 2 | The 91.42-bit lock, with 110 commitments, eight positions and four pins: `W = 109·106·103·100·102·101·100·99 = 12137418536760000 ≈ 2^53.43`; at least 24 arrangements, in multiples of 24; forgery target 91.415 bits, with terms `2^-91.4150` and `2^-118.3733`, for a disclosure with at most 24 arrangements; nonce count without the signer's filter `≈ 2^42.614` (the paper's `2^42.64` includes the estimated fraction `f`); 201 operations, 45 witness items, 33 signature checks. The script size of 2,629 bytes is not formalized | `pinWays_segwit91`, `card_picks_segwit91`, `pinWays_segwit91_log`, `arrangementCount_segwit91`, `segwit_target_91`, `segwit_terms_91`, `segwit_forgery_91`, `segwit_nonce_91`, `segwit91_resources` | `PinsLevel91` |
+| Not in the paper: the bivium-pqsb collateral script, two pinned locks sharing one verifier | Nine positions, four pins, 80-bit lengths, `N = 57` (the frame and `OP_FROMALTSTACK` add 11 operations; 57 is the largest list, and the stand-alone `N = 79` would need 212): `W = 56·53·50·47·49·48·47·46·45 = 1596016142784000 ≈ 2^50.50`; at least 120 arrangements, in multiples of 120; forgery target 80.093 bits, the stand-alone theorem with `N = 57`; nonce count without the signer's filter `≈ 2^36.547` (`2^31.717` stand-alone). That each branch of the shared script accepts the stand-alone relation is not formalized | `shared57_resources`, `pinWays_shared57`, `card_picks_shared57`, `pinWays_shared57_log`, `arrangementCount_shared57`, `shared57_forgery_80`, `shared57_nonce_80` | `PinsShared57` |
 | Section 6.3, "Resources"; Appendix C (PQSB-segwit implementation), "Resource counts" and "Transaction size" | 201 operations; `N ≤ 402 - 31h - 11p`, so at most 79 commitments; 1,985 script bytes; witness at most 3,909 bytes, weight 4,411, 1,103 virtual bytes | `segwit_ops`, `pinOps_le_iff`, `segwit_max_commitments`, `segwit_bytes`, `segwit_witness`, `segwit_witness_items` | `PinsResources` |
 | Not in the paper: earlier lock without pins | Expected position lookups `Q_lookup`, and `Q_nonce = 1/θ`, for `N` commitments and `h` positions | `segwit_nopins_lookups` | `Work` |
 | Not in the paper: earlier lock without pins | `Q_nonce ≈ 2^37.886` and `Q_lookup ≈ 2^37.890` for 90 commitments and ten positions | `segwit_nopins_Q_nonce`, `segwit_nopins_Q_lookup` | `Params` |
@@ -224,4 +225,5 @@ paper's informal statement have to be compared by a reader.
 | `PinsParams.lean` | numerical targets of the lock with pins |
 | `PinsResources.lean` | resource counts of the lock with pins (Appendix C) |
 | `PinsLevel91.lean` | the 91.42-bit lock of Table 1: count `W`, arrangements, forgery target, nonce count, resources |
+| `PinsShared57.lean` | the shared two-lock layout of bivium-pqsb, 57 commitments: operation budget, count `W`, arrangements, forgery target, nonce count |
 | `Toy.lean` | a model of the hypotheses |
