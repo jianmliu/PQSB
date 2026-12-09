@@ -15,6 +15,7 @@ A CPU build takes one more argument, `--lanes N`: see [The CPU builds](#the-cpu-
 | 4 | P2WSH | a locktime | `qsb2/solver.py` |
 | 7 | legacy, component 0 | a sequence number, at one locktime | `qsb2/legacy_four_solver.py` |
 | 8 | legacy, component 1, 2 or 3 | a subset of t of the free list entries (t of 3 to 5), by rank | `qsb2/legacy_four_solver.py` |
+| 9 | P2WSH, locktime fixed | a 4-byte counter at the end of a 32-byte `OP_RETURN` nonce | `qsb2/solver.py` (`job_out`) |
 
 Modes 5 and 6 are still in `search.cu`: they searched an earlier legacy lock, and nothing writes their jobs any more.
 Mode 8 runs on the same kernels, so they are to be taken out with a GPU build at hand to check the result.
@@ -24,6 +25,8 @@ locktime; the openings' second numbers sorted with their signs; and each positio
 The solver varies the locktime and reports a locktime at which every position has an opening, each used once.
 `python3 -m qsb2 p2wsh spend` uses it by default. In the source a position is called a gate and the commitments a
 pool.
+
+**P2WSH with the locktime fixed (mode 9).** A spend whose locktime a CLTV branch pins (the default path of the bivium-pqsb collateral script) cannot vary it. Mode 9 varies an `OP_RETURN` output's 32-byte nonce instead: a random 28-byte prefix a job, then a 4-byte counter, the try. The job is mode 4's, with the outputs' last block, its hash state and the counter's offset in the 200 bytes the format keeps; each digest is cut in front of hashOutputs rather than the locktime. A try hashes the outputs' last block and the second SHA-256 once, then each digest's last one or two blocks with the 32-byte hashOutputs written in (`outputs_hash`, `gate_digest_out` in `search.cu` and `search.metal`). The CPU builds run it through `kernel_pool` without the wide path. Over 65,536 counters at the test lengths the Metal build reported the same 19 hits as Python's search, and the CPU build the same 15 over 32,768; a default-path spend signed this way was accepted by Bitcoin Core on regtest.
 
 **Legacy.** Modes 7 and 8 search the lock of `qsb2/legacy_four.py`, which `legacy spend` and `legacy demo` use.
 Mode 7 holds component 0's two digests, z1 over the whole script and z0 after the first separator, each cut so that a

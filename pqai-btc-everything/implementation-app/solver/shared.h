@@ -45,6 +45,13 @@ typedef struct {
     QSB_U32 g_pre[GATE_MAX][GATE_DIG][8];       /* the working variables after the g_skip rounds of that block that no locktime reaches */
     QSB_U32 g_w[GATE_MAX][GATE_DIG][32];        /* that block and the one after it, as big-endian words, with the locktime bytes 0 */
     QSB_U64 g_bound[GATE_MAX][4];
+    /* Mode 9: what varies is the 32-byte hashOutputs, not the locktime. A try is a 4-byte counter at the end of an
+     * OP_RETURN nonce: o_w is the last block of the outputs' serialization (big-endian words, padded, the counter's
+     * bytes 0), o_cat the counter's byte offset in it, o_mid the hash state before it. g_lock is then the offset of
+     * hashOutputs in a digest's last two blocks. */
+    QSB_U32 o_on, o_cat;
+    QSB_U32 o_mid[8];
+    QSB_U32 o_w[16];
 } DevJob;
 
 typedef struct {

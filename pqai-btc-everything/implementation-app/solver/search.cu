@@ -59,6 +59,7 @@
 #define MODE_SUBSET 6                        /* the legacy lock: a subset component */
 #define MODE_NONCE4 7                        /* the legacy lock with four components: component 0, the nonce */
 #define MODE_SUBSET4 8                       /* the legacy lock with four components: a subset component */
+#define MODE_POOL_OUT 9                      /* the P2WSH search over an OP_RETURN nonce, the locktime fixed */
 #include "shared.h"                          /* SUB_ENTRIES .. MAX_HITS, DevJob, SubJob, K256_VALUES, SHA_ROUND, SHA_SCHEDULE */
 #define MAX_JOB_FILES 256
 #define RUN_AUTO 0xffffffffu                 /* the GPU build without --run: launch_subset chooses */
@@ -349,6 +350,68 @@ __device__ void gate_digest(const DevJob *j, int g, int d, uint32_t lock, uint64
     }
 }
 
+/* Mode 9: hashOutputs for the counter `ctr`, as 8 big-endian words: the outputs' last block from its state, the
+ * counter's four bytes little-endian at byte o_cat, then the second SHA-256. */
+__device__ void outputs_hash(const DevJob *j, uint32_t ctr, uint32_t H[8]) {
+    uint32_t st[8], w[16];
+    uint32_t x = ((ctr & 0xff) << 24) | ((ctr & 0xff00) << 8) | ((ctr >> 8) & 0xff00) | (ctr >> 24);
+    int wi = (int)j->o_cat >> 2, sh = 8 * ((int)j->o_cat & 3);
+    for (int i = 0; i < 8; i++) st[i] = j->o_mid[i];
+    QSB_UNROLL
+    for (int i = 0; i < 16; i++) {
+        uint32_t v = j->o_w[i];
+        if (i == wi) v |= x >> sh;
+        if (sh && i == wi + 1) v |= x << (32 - sh);
+        w[i] = v;
+    }
+    sha256_compress(st, w);
+    for (int i = 0; i < 8; i++) w[i] = st[i];
+    w[8] = 0x80000000;
+    for (int i = 9; i < 15; i++) w[i] = 0;
+    w[15] = 256;
+    sha256_init(H);
+    sha256_compress(H, w);
+}
+
+/* Mode 9: one digest of a gate with hashOutputs H (8 big-endian words) at byte g_lock of its last two blocks. */
+__device__ void gate_digest_out(const DevJob *j, int g, int d, const uint32_t H[8], uint64_t z[4]) {
+    const uint64_t MN[4] = {0xBFD25E8CD0364141ULL, 0xBAAEDCE6AF48A03BULL, 0xFFFFFFFFFFFFFFFEULL, 0xFFFFFFFFFFFFFFFFULL};
+    uint32_t st[8], w[32];
+    int nb = (int)j->g_blocks[g][d], at = (int)j->g_lock[g][d];
+    int wi = at >> 2, sh = 8 * (at & 3);
+    QSB_UNROLL
+    for (int i = 0; i < 32; i++) {
+        uint32_t v = j->g_w[g][d][i];
+        QSB_UNROLL
+        for (int k = 0; k < 8; k++) {
+            if (i == wi + k) v |= H[k] >> sh;
+            if (sh && i == wi + k + 1) v |= H[k] << (32 - sh);
+        }
+        w[i] = v;
+    }
+    sha256_compress_from(st, j->g_mid[g][d], j->g_pre[g][d], (int)j->g_skip[g][d], w);
+    if (nb == 2) sha256_compress(st, w + 16);
+    for (int i = 0; i < 8; i++) w[i] = st[i];
+    w[8] = 0x80000000;
+    for (int i = 9; i < 15; i++) w[i] = 0;
+    w[15] = 256;
+    uint32_t zs[8];
+    sha256_init(zs);
+    sha256_compress(zs, w);
+    for (int i = 0; i < 4; i++) z[i] = ((uint64_t)zs[6 - 2 * i] << 32) | zs[7 - 2 * i];
+    if (le256(MN, z)) {
+        uint64_t borrow = 0;
+        for (int i = 0; i < 4; i++) {
+            uint64_t t = z[i] - MN[i];
+            uint64_t b1 = z[i] < MN[i];
+            uint64_t t2 = t - borrow;
+            uint64_t b2 = t < borrow;
+            z[i] = t2;
+            borrow = b1 | b2;
+        }
+    }
+}
+
 
 /* A pool job: every gate has one digest X and one digest Y and asks T of exactly its
  * length, a distance of the difference over k within (floor, bound]. With one scalar for the pool, a gate looks up the
@@ -423,6 +486,9 @@ __device__ int pool_place(const DevJob *j, uint32_t mask[GATE_MAX][POOL_WORDS], 
 __device__ int pool_candidate(const DevJob *j, uint64_t index) {
     uint32_t lock = j->g_start + (uint32_t)index;
     int ng = (int)j->g_count, np = (int)j->p_n, arms = j->p_banked ? 2 : 1;
+    uint32_t H[8];
+    if (j->o_on) outputs_hash(j, lock, H);
+#define POOL_DIGEST(G_, D_, Z_) do { if (j->o_on) gate_digest_out(j, G_, D_, H, Z_); else gate_digest(j, G_, D_, lock, Z_); } while (0)
     uint32_t used[2][POOL_WORDS] = {{0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
     int alive = arms == 2 ? 3 : 1;                            /* the arms that can still pass, as bits */
     uint32_t mask[GATE_MAX][POOL_WORDS];
@@ -432,12 +498,12 @@ __device__ int pool_candidate(const DevJob *j, uint64_t index) {
         uint64_t x[4], y[4], diff[4], base[4];
         if (j->p_chain) {
             int mx = (int)j->c_x[g], my = (int)j->c_y[g];
-            if (!((have >> mx) & 1)) { gate_digest(j, mx / GATE_DIG, mx % GATE_DIG, lock, dg[mx]); have |= 1u << mx; }
-            if (!((have >> my) & 1)) { gate_digest(j, my / GATE_DIG, my % GATE_DIG, lock, dg[my]); have |= 1u << my; }
+            if (!((have >> mx) & 1)) { POOL_DIGEST(mx / GATE_DIG, mx % GATE_DIG, dg[mx]); have |= 1u << mx; }
+            if (!((have >> my) & 1)) { POOL_DIGEST(my / GATE_DIG, my % GATE_DIG, dg[my]); have |= 1u << my; }
             for (int i = 0; i < 4; i++) { x[i] = dg[mx][i]; y[i] = dg[my][i]; }
         } else {
-            gate_digest(j, g, 0, lock, x);
-            gate_digest(j, g, 1, lock, y);
+            POOL_DIGEST(g, 0, x);
+            POOL_DIGEST(g, 1, y);
         }
         submod_n(diff, y, x);
         if (j->p_shared) {
@@ -490,6 +556,7 @@ __device__ int pool_candidate(const DevJob *j, uint64_t index) {
     if (j->p_shared) return 1;
     for (int a = 0; a < arms; a++) if (pool_place(j, mask, a)) return 1;
     return 0;
+#undef POOL_DIGEST
 }
 
 __global__ void kernel_pool(const DevJob *job, uint64_t base, uint32_t count, uint32_t *hit_cnt, uint64_t *hits) {
@@ -918,9 +985,10 @@ static void read_digest(FILE *f, DevJob *d, uint32_t g, uint32_t k) {
     d->g_lock[g][k] = rd32(f);
     rd(f, d->g_pre[g][k], 32);
     uint8_t suffix[128];
-    if (suffix_len > 128 || d->g_lock[g][k] + 4 > suffix_len || d->g_lock[g][k] >= 64 || (total - suffix_len) % 64) die("gate: bad digest suffix");
+    uint32_t vlen = d->o_on ? 32 : 4;             /* the varying bytes: hashOutputs in mode 9, else the locktime */
+    if (suffix_len > 128 || d->g_lock[g][k] + vlen > suffix_len || d->g_lock[g][k] >= 64 || (total - suffix_len) % 64) die("gate: bad digest suffix");
     rd(f, suffix, suffix_len);
-    for (int i = 0; i < 4; i++) suffix[d->g_lock[g][k] + i] = 0;
+    for (uint32_t i = 0; i < vlen; i++) suffix[d->g_lock[g][k] + i] = 0;
     size_t padded;
     uint8_t *p = pad_message(suffix, suffix_len, total, &padded);
     if (padded > 128) die("gate: digest suffix too long once padded");
@@ -976,9 +1044,19 @@ static void load_job(const char *path, Job *job) {
         GATE_TABLES(d);
         return;
     }
-    if (d->mode != MODE_POOL) die("not a job of mode 4, 5 or 7");
+    if (d->mode != MODE_POOL && d->mode != MODE_POOL_OUT) die("not a job of mode 4, 5, 7 or 9");
     uint8_t unused[12 + 200];                    /* three words and 200 bytes that the job format keeps for other searches */
     rd(f, unused, sizeof unused);
+    if (d->mode == MODE_POOL_OUT) {              /* mode 9 keeps its outputs there: o_cat, o_mid (LE words), the last block */
+        const uint8_t *o = unused + 12;
+        d->o_on = 1;
+        d->o_cat = (uint32_t)o[0] | ((uint32_t)o[1] << 8) | ((uint32_t)o[2] << 16) | ((uint32_t)o[3] << 24);
+        for (int i = 0; i < 8; i++)
+            d->o_mid[i] = (uint32_t)o[4 + 4 * i] | ((uint32_t)o[5 + 4 * i] << 8) | ((uint32_t)o[6 + 4 * i] << 16) | ((uint32_t)o[7 + 4 * i] << 24);
+        for (int i = 0; i < 16; i++)
+            d->o_w[i] = ((uint32_t)o[36 + 4 * i] << 24) | ((uint32_t)o[37 + 4 * i] << 16) | ((uint32_t)o[38 + 4 * i] << 8) | o[39 + 4 * i];
+        if (d->o_cat + 4 > 56) die("outputs: the counter must lie in the last block before its padding");
+    }
     d->g_count = rd32(f); d->g_start = rd32(f);
     job->gate_count = rd64(f);
     if (d->g_count < 1 || d->g_count > GATE_MAX || job->gate_count == 0 || job->gate_count > 0x100000000ULL) die("gate: bad number of gates or range");
@@ -1068,7 +1146,7 @@ static void gate_tables(const DevJob *d) {
     static uint32_t tab[GATE_MAX * GATE_DIG][64];
     for (int g = 0; g < GATE_MAX; g++)
         for (int k = 0; k < GATE_DIG; k++)
-            if (d->g_blocks[g][k] == 2 && d->g_lock[g][k] + 4 <= 64) block_kw(d->g_w[g][k] + 16, tab[g * GATE_DIG + k]);
+            if (d->g_blocks[g][k] == 2 && d->g_lock[g][k] + (d->o_on ? 32 : 4) <= 64) block_kw(d->g_w[g][k] + 16, tab[g * GATE_DIG + k]);
     check(cudaMemcpyToSymbol(gate_kw2, tab, sizeof tab), "copy");
 }
 #endif

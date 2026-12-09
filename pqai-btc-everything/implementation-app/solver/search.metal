@@ -1,6 +1,6 @@
 /* search.metal: the solver's kernels for an Apple GPU, for search_metal (metal_shim.h, metal_runtime.mm).
  *
- *   kernel_pool                       mode 4, the P2WSH lock
+ *   kernel_pool                       modes 4 and 9, the P2WSH lock (9: an OP_RETURN nonce)
  *   kernel_nonce, kernel_nonce4        modes 5 and 7, a legacy lock's nonce component
  *   kernel_subset_<P>, kernel_subset_runs_<P>   modes 6 and 8, a subset component with P deletions
  * Each is search.cu's kernel of the same name; a template kernel of search.cu is one kernel for each P here.
@@ -241,6 +241,44 @@ static void gate_digest(device const DevJob *j, device const DigestKw *x2, int g
     finish_z(st, z);
 }
 
+/* Mode 9: search.cu's outputs_hash and gate_digest_out. */
+static void outputs_hash(device const DevJob *j, u32 ctr, thread u32 *H) {
+    u32 st[8], w[16];
+    u32 x = ((ctr & 0xff) << 24) | ((ctr & 0xff00) << 8) | ((ctr >> 8) & 0xff00) | (ctr >> 24);
+    int wi = (int)j->o_cat >> 2, sh = 8 * ((int)j->o_cat & 3);
+    for (int i = 0; i < 8; i++) st[i] = j->o_mid[i];
+    for (int i = 0; i < 16; i++) {
+        u32 v = j->o_w[i];
+        if (i == wi) v |= x >> sh;
+        if (sh && i == wi + 1) v |= x << (32 - sh);
+        w[i] = v;
+    }
+    sha256_compress(st, w);
+    for (int i = 0; i < 8; i++) w[i] = st[i];
+    w[8] = 0x80000000;
+    for (int i = 9; i < 15; i++) w[i] = 0;
+    w[15] = 256;
+    sha256_init(H);
+    sha256_compress(H, w);
+}
+
+static void gate_digest_out(device const DevJob *j, int g, int d, thread const u32 *H, thread u64 *z) {
+    u32 st[8], w[32];
+    int nb = (int)j->g_blocks[g][d], at = (int)j->g_lock[g][d];
+    int wi = at >> 2, sh = 8 * (at & 3);
+    for (int i = 0; i < 32; i++) {
+        u32 v = j->g_w[g][d][i];
+        for (int k = 0; k < 8; k++) {
+            if (i == wi + k) v |= H[k] >> sh;
+            if (sh && i == wi + k + 1) v |= H[k] << (32 - sh);
+        }
+        w[i] = v;
+    }
+    sha256_compress_from(st, j->g_mid[g][d], j->g_pre[g][d], (int)j->g_skip[g][d], w);
+    if (nb == 2) sha256_compress(st, w + 16);
+    finish_z(st, z);
+}
+
 /* T = (r, u), u = min(t, n - t), has the exact length: floor < u <= bound. */
 static int length_window(thread const u64 *t, device const u64 *bound, device const u64 *floor_) {
     u64 neg[4];
@@ -296,6 +334,8 @@ static int pool_place(device const DevJob *j, thread u32 (*mask)[POOL_WORDS], in
 static int pool_candidate(device const DevJob *j, device const DigestKw *x2, u64 index) {
     u32 lock = j->g_start + (u32)index;
     int ng = (int)j->g_count, np = (int)j->p_n, arms = j->p_banked ? 2 : 1;
+    u32 H[8];
+    if (j->o_on) outputs_hash(j, lock, H);
     u32 used[2][POOL_WORDS] = {{0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
     int alive = arms == 2 ? 3 : 1;
     u32 mask[GATE_MAX][POOL_WORDS];
@@ -305,12 +345,12 @@ static int pool_candidate(device const DevJob *j, device const DigestKw *x2, u64
         u64 x[4], y[4], diff[4], base[4];
         if (j->p_chain) {
             int mx = (int)j->c_x[g], my = (int)j->c_y[g];
-            if (!((have >> mx) & 1)) { gate_digest(j, x2, mx / GATE_DIG, mx % GATE_DIG, lock, dg[mx]); have |= 1u << mx; }
-            if (!((have >> my) & 1)) { gate_digest(j, x2, my / GATE_DIG, my % GATE_DIG, lock, dg[my]); have |= 1u << my; }
+            if (!((have >> mx) & 1)) { if (j->o_on) gate_digest_out(j, mx / GATE_DIG, mx % GATE_DIG, H, dg[mx]); else gate_digest(j, x2, mx / GATE_DIG, mx % GATE_DIG, lock, dg[mx]); have |= 1u << mx; }
+            if (!((have >> my) & 1)) { if (j->o_on) gate_digest_out(j, my / GATE_DIG, my % GATE_DIG, H, dg[my]); else gate_digest(j, x2, my / GATE_DIG, my % GATE_DIG, lock, dg[my]); have |= 1u << my; }
             for (int i = 0; i < 4; i++) { x[i] = dg[mx][i]; y[i] = dg[my][i]; }
         } else {
-            gate_digest(j, x2, g, 0, lock, x);
-            gate_digest(j, x2, g, 1, lock, y);
+            if (j->o_on) gate_digest_out(j, g, 0, H, x); else gate_digest(j, x2, g, 0, lock, x);
+            if (j->o_on) gate_digest_out(j, g, 1, H, y); else gate_digest(j, x2, g, 1, lock, y);
         }
         submod_n(diff, y, x);
         if (j->p_shared) {
@@ -619,7 +659,8 @@ kernel void layout_devjob(device const DevJob *j [[buffer(0)]], device u64 *out 
     out[10] = OFF(p_B); out[11] = OFF(p_chain); out[12] = OFF(p_half); out[13] = OFF(p_ndig); out[14] = OFF(c_x);
     out[15] = OFF(c_y); out[16] = OFF(p_kinv); out[17] = OFF(p_s0); out[18] = OFF(p_targ); out[19] = OFF(p_tid);
     out[20] = OFF(g_blocks); out[21] = OFF(g_lock); out[22] = OFF(g_skip); out[23] = OFF(g_mid); out[24] = OFF(g_pre);
-    out[25] = OFF(g_w); out[26] = OFF(g_bound);
+    out[25] = OFF(g_w); out[26] = OFF(g_bound); out[27] = OFF(o_on); out[28] = OFF(o_cat); out[29] = OFF(o_mid);
+    out[30] = OFF(o_w);
 }
 kernel void layout_subjob(device const SubJob *j [[buffer(0)]], device u64 *out [[buffer(1)]], uint idx [[thread_position_in_grid]]) {
     if (idx != 0) return;

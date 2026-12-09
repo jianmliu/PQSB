@@ -71,7 +71,8 @@ template <class J> static void qsb_check_devjob() {
         offsetof(J, p_B), offsetof(J, p_chain), offsetof(J, p_half), offsetof(J, p_ndig), offsetof(J, c_x),
         offsetof(J, c_y), offsetof(J, p_kinv), offsetof(J, p_s0), offsetof(J, p_targ), offsetof(J, p_tid),
         offsetof(J, g_blocks), offsetof(J, g_lock), offsetof(J, g_skip), offsetof(J, g_mid), offsetof(J, g_pre),
-        offsetof(J, g_w), offsetof(J, g_bound)};
+        offsetof(J, g_w), offsetof(J, g_bound), offsetof(J, o_on), offsetof(J, o_cat), offsetof(J, o_mid),
+        offsetof(J, o_w)};
     qsb_mtl_check_layout("layout_devjob", "DevJob", host, (int)(sizeof(host) / sizeof(host[0])));
     done = 1;
 }
@@ -112,7 +113,7 @@ template <class J> static const QsbDigestKw *qsb_digest_kw(const J *job) {
     static_assert(sizeof(job->g_w) == sizeof(uint32_t) * 10 * 8 * 32, "QsbDigestKw follows DevJob's tables");
     for (int g = 0; g < 10; g++)
         for (int d = 0; d < 8; d++) {
-            x2->ok[g][d] = job->g_blocks[g][d] == 2 && job->g_lock[g][d] + 4 <= 64;
+            x2->ok[g][d] = job->g_blocks[g][d] == 2 && job->g_lock[g][d] + (job->o_on ? 32 : 4) <= 64;
             if (!x2->ok[g][d]) continue;
             uint32_t w[64];
             for (int i = 0; i < 16; i++) w[i] = job->g_w[g][d][16 + i];

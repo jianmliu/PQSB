@@ -97,6 +97,75 @@ def job(lock, tx, amount, start=LOCKTIME_START, count=LOCKTIME_COUNT):
     return out + b''.join(_digest_block(tx.bip143_preimage(0, lock.script[at:], amount)) for at in lock.codes)
 
 
+MODE_POOL_OUT = 9
+OP_RETURN_NONCE = 32                       # bytes of the OP_RETURN nonce; its last four are the solver's counter
+
+
+def _digest_block_out(pre):
+    """As _digest_block, for mode 9: the varying bytes are hashOutputs, the 32 bytes before the locktime and the hash
+    type, so the cut is in front of them."""
+    cut = (len(pre) - 40) // 64 * 64
+    mid, at = sha256_midstate(pre[:cut]), len(pre) - 40 - cut
+    return (struct.pack('<8I', *mid) + struct.pack('<QII', len(pre), len(pre) - cut, at)
+            + struct.pack('<8I', *_compress(mid, pre[cut:], at // 4)) + pre[cut:])
+
+
+def nonce_script(prefix, counter):
+    """The OP_RETURN output's script: 28 random bytes, then the counter, little-endian."""
+    return bytes([0x6a, OP_RETURN_NONCE]) + prefix + struct.pack('<I', counter)
+
+
+def job_out(lock, tx, amount, prefix, start=0, count=1 << 32):
+    """Job bytes for mode 9: tx's last output is the OP_RETURN nonce with this 28-byte prefix; the locktime and the
+    sequence number are as tx has them (the locktime pinned by CLTV). A try is the counter, from `start`."""
+    assert len(prefix) == OP_RETURN_NONCE - 4
+    tx.outputs[-1] = (0, nonce_script(prefix, 0))
+    outs = tx.outputs_bytes()
+    cut = (len(outs) - 1) // 64 * 64
+    cat = len(outs) - 4 - cut
+    if cat < 0 or len(outs) - cut > 55: raise ValueError('the counter must lie in the outputs\' last block')
+    last = outs[cut:] + b'\x80' + bytes((55 - (len(outs) - cut)) % 64) + struct.pack('>Q', 8 * len(outs))
+    assert len(last) == 64
+    area = struct.pack('<I', cat) + struct.pack('<8I', *sha256_midstate(outs[:cut])) + last
+    order = sorted(range(lock.h), key=lambda i: lock.D[i])
+    out = MAGIC + struct.pack('<4I', MODE_POOL_OUT, 1, 0, 1) + area + bytes(200 - len(area))
+    out += struct.pack('<IIQ', lock.h, start, count)
+    out += struct.pack('<II', lock.n, 1 | 4 | 8)
+    out += b''.join(_limbs(x) for x in lock.s) + _limbs(pr.KINV)
+    targets = sorted((v % N, j) for j, x in enumerate(lock.s) for v in (x, -x))
+    out += struct.pack('<I', len(targets)) + b''.join(_limbs(v) + struct.pack('<I', j) for v, j in targets)
+    out += struct.pack('<I', lock.h + 1)
+    for i in order:
+        a, L = pr.bounds(lock.D[i])
+        out += _limbs(L) + _limbs(a - 1) + struct.pack('<II', i, i + 1)
+    return out + b''.join(_digest_block_out(tx.bip143_preimage(0, lock.script[at:], amount)) for at in lock.codes)
+
+
+def search_out(lock, tx, amount, solver, log=None, rand=os.urandom):
+    """The signer's search with the locktime fixed: tx's last output is an OP_RETURN nonce (added if missing). A run
+    takes one random 28-byte prefix and all 2^32 counters. Every hit is checked in Python. Sets the nonce on tx;
+    returns (solution, tries, seconds)."""
+    if not tx.outputs or tx.outputs[-1][1][:1] != b'\x6a': tx.outputs.append((0, nonce_script(bytes(28), 0)))
+    expected = lock.owner_tries()
+    batch = launch_tries(expected, solver, CPU_FULL_BATCH if is_cpu(solver) else FULL_LOAD_BATCH)
+    args = ['--max-hits', 1] + ([] if is_cpu(solver) else ['--batch', batch])
+    tries = seconds = 0
+    while True:
+        prefix = rand(OP_RETURN_NONCE - 4)
+        lines = _run(solver, [job_out(lock, tx, amount, prefix)], args, cpu_batch=batch)
+        for line in lines:
+            if line and line[0] == 'DONE':
+                d = dict(w.split('=') for w in line[1:]); tries += int(d['searched']); seconds += float(d['seconds'])
+        for line in lines:
+            if line and line[0] == 'HIT':
+                c = int(dict(w.split('=') for w in line[1:])['b'])
+                tx.outputs[-1] = (0, nonce_script(prefix, c))
+                sol = lock.try_tx(tx, amount)
+                if sol and lock.items_ok(tx, amount, sol): return sol, tries, seconds
+                if log: log(f'  a report at counter {c} that does not pass in Python: skipped')
+        if log: log(f'  {tries:,} tries in {seconds:,.0f} s')
+
+
 def default_solver():
     """The GPU build if there is one (search_metal on an Apple silicon Mac, search with CUDA); else the CPU build with
     the SHA-256 instructions (search_armsha_cpu on 64-bit ARM, search_shani_cpu on x86-64 with the SHA extensions);
