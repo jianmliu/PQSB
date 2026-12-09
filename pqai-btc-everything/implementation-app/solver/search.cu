@@ -379,18 +379,28 @@ __device__ void gate_digest_out(const DevJob *j, int g, int d, const uint32_t H[
     uint32_t st[8], w[32];
     int nb = (int)j->g_blocks[g][d], at = (int)j->g_lock[g][d];
     int wi = at >> 2, sh = 8 * (at & 3);
-    QSB_UNROLL
+    uint32_t X[9];                               /* hashOutputs shifted to its byte offset once: the nine words it touches */
+    if (sh) {
+        X[0] = H[0] >> sh;
+        for (int k = 1; k < 8; k++) X[k] = (H[k - 1] << (32 - sh)) | (H[k] >> sh);
+        X[8] = H[7] << (32 - sh);
+    } else {
+        for (int k = 0; k < 8; k++) X[k] = H[k];
+        X[8] = 0;
+    }
     for (int i = 0; i < 32; i++) {
-        uint32_t v = j->g_w[g][d][i];
-        QSB_UNROLL
-        for (int k = 0; k < 8; k++) {
-            if (i == wi + k) v |= H[k] >> sh;
-            if (sh && i == wi + k + 1) v |= H[k] << (32 - sh);
-        }
+        uint32_t v = j->g_w[g][d][i], o = (uint32_t)(i - wi);
+        if (o < 9u) v |= X[o];
         w[i] = v;
     }
     sha256_compress_from(st, j->g_mid[g][d], j->g_pre[g][d], (int)j->g_skip[g][d], w);
-    if (nb == 2) sha256_compress(st, w + 16);
+    if (nb == 2) {
+#ifndef QSB_HOST_BUILD
+        if (at + 32 <= 64) sha256_compress_kw(st, gate_kw2[g * GATE_DIG + d]);   /* hashOutputs ends in the first block */
+        else
+#endif
+        sha256_compress(st, w + 16);
+    }
     for (int i = 0; i < 8; i++) w[i] = st[i];
     w[8] = 0x80000000;
     for (int i = 9; i < 15; i++) w[i] = 0;

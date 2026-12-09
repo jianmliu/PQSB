@@ -262,20 +262,36 @@ static void outputs_hash(device const DevJob *j, u32 ctr, thread u32 *H) {
     sha256_compress(H, w);
 }
 
-static void gate_digest_out(device const DevJob *j, int g, int d, thread const u32 *H, thread u64 *z) {
-    u32 st[8], w[32];
+static void gate_digest_out(device const DevJob *j, device const DigestKw *x2, int g, int d, thread const u32 *H, thread u64 *z) {
+    u32 st[8], w[16], X[9];
     int nb = (int)j->g_blocks[g][d], at = (int)j->g_lock[g][d];
     int wi = at >> 2, sh = 8 * (at & 3);
-    for (int i = 0; i < 32; i++) {
-        u32 v = j->g_w[g][d][i];
-        for (int k = 0; k < 8; k++) {
-            if (i == wi + k) v |= H[k] >> sh;
-            if (sh && i == wi + k + 1) v |= H[k] << (32 - sh);
-        }
+    /* hashOutputs shifted to its byte offset once: the nine words it touches */
+    if (sh) {
+        X[0] = H[0] >> sh;
+        for (int k = 1; k < 8; k++) X[k] = (H[k - 1] << (32 - sh)) | (H[k] >> sh);
+        X[8] = H[7] << (32 - sh);
+    } else {
+        for (int k = 0; k < 8; k++) X[k] = H[k];
+        X[8] = 0;
+    }
+    for (int i = 0; i < 16; i++) {
+        u32 v = j->g_w[g][d][i], o = (u32)(i - wi);
+        if (o < 9u) v |= X[o];
         w[i] = v;
     }
     sha256_compress_from(st, j->g_mid[g][d], j->g_pre[g][d], (int)j->g_skip[g][d], w);
-    if (nb == 2) sha256_compress(st, w + 16);
+    if (nb == 2) {
+        if (x2->ok[g][d]) sha256_compress_kw(st, x2->kw[g][d]);    /* hashOutputs ends in the first block */
+        else {
+            for (int i = 0; i < 16; i++) {
+                u32 v = j->g_w[g][d][16 + i], o = (u32)(16 + i - wi);
+                if (o < 9u) v |= X[o];
+                w[i] = v;
+            }
+            sha256_compress(st, w);
+        }
+    }
     finish_z(st, z);
 }
 
@@ -345,12 +361,12 @@ static int pool_candidate(device const DevJob *j, device const DigestKw *x2, u64
         u64 x[4], y[4], diff[4], base[4];
         if (j->p_chain) {
             int mx = (int)j->c_x[g], my = (int)j->c_y[g];
-            if (!((have >> mx) & 1)) { if (j->o_on) gate_digest_out(j, mx / GATE_DIG, mx % GATE_DIG, H, dg[mx]); else gate_digest(j, x2, mx / GATE_DIG, mx % GATE_DIG, lock, dg[mx]); have |= 1u << mx; }
-            if (!((have >> my) & 1)) { if (j->o_on) gate_digest_out(j, my / GATE_DIG, my % GATE_DIG, H, dg[my]); else gate_digest(j, x2, my / GATE_DIG, my % GATE_DIG, lock, dg[my]); have |= 1u << my; }
+            if (!((have >> mx) & 1)) { if (j->o_on) gate_digest_out(j, x2, mx / GATE_DIG, mx % GATE_DIG, H, dg[mx]); else gate_digest(j, x2, mx / GATE_DIG, mx % GATE_DIG, lock, dg[mx]); have |= 1u << mx; }
+            if (!((have >> my) & 1)) { if (j->o_on) gate_digest_out(j, x2, my / GATE_DIG, my % GATE_DIG, H, dg[my]); else gate_digest(j, x2, my / GATE_DIG, my % GATE_DIG, lock, dg[my]); have |= 1u << my; }
             for (int i = 0; i < 4; i++) { x[i] = dg[mx][i]; y[i] = dg[my][i]; }
         } else {
-            if (j->o_on) gate_digest_out(j, g, 0, H, x); else gate_digest(j, x2, g, 0, lock, x);
-            if (j->o_on) gate_digest_out(j, g, 1, H, y); else gate_digest(j, x2, g, 1, lock, y);
+            if (j->o_on) gate_digest_out(j, x2, g, 0, H, x); else gate_digest(j, x2, g, 0, lock, x);
+            if (j->o_on) gate_digest_out(j, x2, g, 1, H, y); else gate_digest(j, x2, g, 1, lock, y);
         }
         submod_n(diff, y, x);
         if (j->p_shared) {
